@@ -125,6 +125,7 @@ class MemoryServiceClient:
         self.profile_name = profile_name
         self._agent_client = None
         self._runtime_client = None
+        self._kb_type_cache: Dict[str, str] = {}
 
         # Set up session if profile is provided
         if profile_name:
@@ -157,6 +158,17 @@ class MemoryServiceClient:
             config = BotocoreConfig(user_agent_extra="strands-agents-memory")
             self._runtime_client = self.session.client("bedrock-agent-runtime", region_name=self.region, config=config)
         return self._runtime_client
+
+    def _get_kb_type(self, kb_id: str) -> str:
+        """Detect whether a knowledge base is MANAGED or VECTOR."""
+        if kb_id not in self._kb_type_cache:
+            try:
+                response = self.agent_client.get_knowledge_base(knowledgeBaseId=kb_id)
+                self._kb_type_cache[kb_id] = response["knowledgeBase"]["knowledgeBaseConfiguration"]["type"]
+            except Exception:
+                logger.debug(f"Failed to detect KB type for {kb_id}, defaulting to VECTOR")
+                self._kb_type_cache[kb_id] = "VECTOR"
+        return self._kb_type_cache[kb_id]
 
     def _detect_data_source_type(self, kb_id: str):
         """
@@ -403,12 +415,13 @@ class MemoryServiceClient:
         Returns:
             Response from the retrieve API call
         """
-        # Always include retrievalConfiguration with a default from environment if not specified
+        kb_type = self._get_kb_type(kb_id)
+        config_key = "managedSearchConfiguration" if kb_type == "MANAGED" else "vectorSearchConfiguration"
         params = {
             "retrievalQuery": {"text": query},
             "knowledgeBaseId": kb_id,
             "retrievalConfiguration": {
-                "vectorSearchConfiguration": {"numberOfResults": max_results},
+                config_key: {"numberOfResults": max_results},
             },
         }
 
