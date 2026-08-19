@@ -432,6 +432,32 @@ class MemoryServiceClient:
         return self.runtime_client.retrieve(**params)
 
 
+# Mapping of RetrievalResultLocation types to their document identifier fields.
+# Mirrors the map in retrieve.py. Without this, only custom data sources resolve a
+# document ID -- S3-backed and every other source type fall through to "unknown",
+# leaving the model no way to attribute a chunk to a document.
+# See: https://docs.aws.amazon.com/bedrock/latest/APIReference/API_agent-runtime_RetrievalResultLocation.html
+_LOCATION_FIELD_MAP = {
+    "customDocumentLocation": "id",
+    "s3Location": "uri",
+    "webLocation": "url",
+    "confluenceLocation": "url",
+    "salesforceLocation": "url",
+    "sharePointLocation": "url",
+    "kendraDocumentLocation": "uri",
+    "sqlLocation": "query",
+}
+
+
+def _extract_document_id(result: Dict) -> str:
+    """Resolve a retrieval result's document identifier across all location types."""
+    location = result.get("location") or {}
+    for loc_key, field in _LOCATION_FIELD_MAP.items():
+        if loc_key in location:
+            return (location[loc_key] or {}).get(field, "unknown")
+    return "unknown"
+
+
 class MemoryFormatter:
     """
     Formats memory tool responses for display.
@@ -581,8 +607,7 @@ class MemoryFormatter:
             title = None
 
             # Extract document ID
-            if "location" in result and "customDocumentLocation" in result["location"]:
-                doc_id = result["location"]["customDocumentLocation"].get("id", "unknown")
+            doc_id = _extract_document_id(result)
 
             # Extract content text
             if "content" in result and "text" in result["content"]:
@@ -601,11 +626,22 @@ class MemoryFormatter:
             except json.JSONDecodeError:
                 pass
 
-            # Add content preview
-            preview = text[:150]
-            if len(text) > 150:
-                preview += "..."
-            result_text += f"\nContent Preview: {preview}"
+            # Emit the full chunk text, not a preview.
+            #
+            # This previously truncated to text[:150] with an ellipsis. The output of this
+            # formatter goes into an LLM's context, not a human console, and a 150-char
+            # slice discarded 88% of a typical chunk (chunks here run 887-1528 chars).
+            # Downstream that made policy evaluation impossible: the model could not quote
+            # source text, could not tell a normative rule from a worked example, and
+            # invented section numbers to fill the gap.
+            #
+            # A preview would be defensible if the model could fetch the rest, but it
+            # cannot -- action="get" needs a document_id, and the ID was always "unknown"
+            # for non-custom data sources (see _extract_document_id). Even with an ID,
+            # get resolves content by semantic-searching the literal string
+            # "documentId:<id>" and filters candidates on customDocumentLocation only,
+            # so it never returns the chunk for an S3-backed document.
+            result_text += f"\nContent: {text}"
 
         content.append({"text": result_text})
 
@@ -948,9 +984,7 @@ def memory(
                         if retrieved_results:
                             matching_results = []
                             for result in retrieved_results:
-                                result_doc_id = "unknown"
-                                if "location" in result and "customDocumentLocation" in result["location"]:
-                                    result_doc_id = result["location"]["customDocumentLocation"].get("id", "unknown")
+                                result_doc_id = _extract_document_id(result)
 
                                 if result_doc_id == document_id:
                                     matching_results.append(result)
@@ -978,11 +1012,7 @@ def memory(
                             if alt_results:
                                 # We found some results with the alternative approach
                                 for alt_result in alt_results:
-                                    alt_doc_id = "unknown"
-                                    if "location" in alt_result and "customDocumentLocation" in alt_result["location"]:
-                                        alt_doc_id = alt_result["location"]["customDocumentLocation"].get(
-                                            "id", "unknown"
-                                        )
+                                    alt_doc_id = _extract_document_id(alt_result)
 
                                     if alt_doc_id == document_id:
                                         # Found the right document
