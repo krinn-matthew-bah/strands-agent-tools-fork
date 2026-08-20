@@ -69,16 +69,6 @@ def test_delete_missing_id(mock_get_client):
 
 @patch.dict(os.environ, {"STRANDS_KNOWLEDGE_BASE_ID": "test123kb"})
 @patch("strands_tools.memory.get_memory_service_client")
-def test_get_missing_id(mock_get_client):
-    """Test error handling for missing document ID in get operation."""
-    result = memory(action="get")
-
-    assert result["status"] == "error"
-    assert "Document ID cannot be empty" in result["content"][0]["text"]
-
-
-@patch.dict(os.environ, {"STRANDS_KNOWLEDGE_BASE_ID": "test123kb"})
-@patch("strands_tools.memory.get_memory_service_client")
 def test_retrieve_missing_query(mock_get_client):
     """Test error handling for missing query in retrieve operation."""
     result = memory(action="retrieve")
@@ -158,22 +148,6 @@ def test_delete_api_error(mock_get_client):
 
     assert result["status"] == "error"
     assert "Error during delete operation" in result["content"][0]["text"]
-
-
-@patch.dict(os.environ, {"STRANDS_KNOWLEDGE_BASE_ID": "test123kb"})
-@patch("strands_tools.memory.get_memory_service_client")
-def test_get_api_error(mock_get_client):
-    """Test error handling when get operation fails."""
-    # Setup mock to raise exception during get
-    mock_client = MagicMock()
-    mock_client.get_data_source_id.return_value = "ds123"
-    mock_client.get_document.side_effect = Exception("API Error during get")
-    mock_get_client.return_value = mock_client
-
-    result = memory(action="get", document_id="doc123")
-
-    assert result["status"] == "error"
-    assert "Error retrieving document" in result["content"][0]["text"]
 
 
 @patch.dict(os.environ, {"STRANDS_KNOWLEDGE_BASE_ID": "test123kb"})

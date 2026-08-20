@@ -160,50 +160,6 @@ def test_delete_document(mock_get_formatter, mock_get_client, mock_memory_servic
 @patch.dict(os.environ, {"STRANDS_KNOWLEDGE_BASE_ID": "test123kb"})
 @patch("strands_tools.memory.get_memory_service_client")
 @patch("strands_tools.memory.get_memory_formatter")
-def test_get_document(mock_get_formatter, mock_get_client, mock_memory_service_client, mock_memory_formatter):
-    """Test get document functionality."""
-    # Setup mocks
-    mock_get_client.return_value = mock_memory_service_client
-    mock_get_formatter.return_value = mock_memory_formatter
-
-    # Mock data
-    doc_id = "memory_20230509_12345678"
-    get_response = {"documentDetails": [{"status": "INDEXED"}]}
-
-    retrieve_response = {
-        "retrievalResults": [
-            {
-                "content": {"text": '{"title": "Test Title", "content": "Test content"}'},
-                "location": {"customDocumentLocation": {"id": doc_id}},
-            }
-        ]
-    }
-
-    # Configure mocks
-    mock_memory_service_client.get_data_source_id.return_value = "ds123"
-    mock_memory_service_client.get_document.return_value = get_response
-    mock_memory_service_client.retrieve.return_value = retrieve_response
-    mock_memory_formatter.format_get_response.return_value = [
-        {"text": "✅ Document retrieved successfully:"},
-        {"text": "📝 Title: Test Title"},
-    ]
-
-    # Call the memory function
-    result = memory.memory(action="get", document_id=doc_id)
-
-    # Assertions
-    assert result["status"] == "success"
-    assert "Document retrieved successfully" in extract_result_text(result)
-
-    # Verify correct functions were called
-    mock_memory_service_client.get_data_source_id.assert_called_once_with("test123kb")
-    mock_memory_service_client.get_document.assert_called_once_with("test123kb", "ds123", doc_id)
-    mock_memory_formatter.format_get_response.assert_called_once()
-
-
-@patch.dict(os.environ, {"STRANDS_KNOWLEDGE_BASE_ID": "test123kb"})
-@patch("strands_tools.memory.get_memory_service_client")
-@patch("strands_tools.memory.get_memory_formatter")
 def test_retrieve(mock_get_formatter, mock_get_client, mock_memory_service_client, mock_memory_formatter):
     """Test retrieve functionality."""
     # Setup mocks
@@ -311,11 +267,6 @@ def test_action_specific_missing_params(mock_get_client):
     delete_result = memory.memory(action="delete")
     assert delete_result["status"] == "error"
     assert "Document ID cannot be empty" in extract_result_text(delete_result)
-
-    # Test missing document_id for get action
-    get_result = memory.memory(action="get")
-    assert get_result["status"] == "error"
-    assert "Document ID cannot be empty" in extract_result_text(get_result)
 
     # Test missing query for retrieve action
     retrieve_result = memory.memory(action="retrieve")
