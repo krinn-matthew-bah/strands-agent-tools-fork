@@ -1,8 +1,21 @@
-"""Tool for managing data in Bedrock Knowledge Base (store, delete, list, get, and retrieve)
+"""Tool for managing data in Bedrock Knowledge Base (store, delete, list, and retrieve)
 
 This module provides comprehensive Knowledge Base management capabilities for
 Amazon Bedrock Knowledge Bases. It handles all aspects of document management with
 a user-friendly interface and proper error handling.
+
+Removed action: 'get' (retrieve a specific document by document_id) has been
+removed entirely -- not just deprecated -- because it never worked correctly
+against a MANAGED/non-custom-data-source knowledge base: document IDs always
+resolved to "unknown" for non-custom sources, and even given a real ID, get's
+lookup filtered candidates on customDocumentLocation only, so it never matched
+an S3-backed (or other non-custom) document. Use 'retrieve' for all read
+access. action is also now typed as a Literal, not a plain str, so the JSON
+schema exposed to the calling model carries a real "enum" constraint on valid
+actions instead of relying on prose in the description alone -- this matters
+most for models with weaker instruction-following, which are more likely to
+select or invent an unsupported action from free text than from an enumerated
+schema.
 
 Key Features:
 ------------
@@ -10,7 +23,6 @@ Key Features:
    • store: Add new content with automatic ID generation and metadata
    • delete: Remove existing documents using document IDs
    • list: Retrieve all documents with optional pagination
-   • get: Retrieve specific documents by document ID
    • retrieve: Perform semantic search across all documents
 
 2. Data Source Support:
@@ -85,7 +97,7 @@ import re
 import time
 import uuid
 from datetime import datetime
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Literal, Optional
 
 import boto3
 from botocore.config import Config as BotocoreConfig
@@ -510,27 +522,6 @@ class MemoryFormatter:
 
         return content
 
-    def format_get_response(self, document_id: str, kb_id: str, content_data: Dict) -> List[Dict]:
-        """
-        Format get document response.
-
-        Args:
-            document_id: ID of the retrieved document
-            kb_id: Knowledge Base ID
-            content_data: Parsed content data from the document
-
-        Returns:
-            List of formatted content dictionaries for display
-        """
-        result = [
-            {"text": "✅ Document retrieved successfully:"},
-            {"text": f"📝 Title: {content_data.get('title', 'Unknown')}"},
-            {"text": f"🔑 Document ID: {document_id}"},
-            {"text": f"🗄️ Knowledge Base ID: {kb_id}"},
-            {"text": f"\n📄 Content:\n\n{content_data.get('content', 'No content available')}"},
-        ]
-        return result
-
     def format_store_response(self, doc_id: str, kb_id: str, title: str) -> List[Dict]:
         """
         Format store document response.
@@ -635,12 +626,13 @@ class MemoryFormatter:
             # source text, could not tell a normative rule from a worked example, and
             # invented section numbers to fill the gap.
             #
-            # A preview would be defensible if the model could fetch the rest, but it
-            # cannot -- action="get" needs a document_id, and the ID was always "unknown"
-            # for non-custom data sources (see _extract_document_id). Even with an ID,
-            # get resolves content by semantic-searching the literal string
-            # "documentId:<id>" and filters candidates on customDocumentLocation only,
-            # so it never returns the chunk for an S3-backed document.
+            # A preview would be defensible if the model could fetch the rest via
+            # action="get", but that action has been removed (see the module
+            # docstring): document IDs always resolved to "unknown" for non-custom
+            # data sources, and even with an ID, get resolved content by
+            # semantic-searching the literal string "documentId:<id>" and filtered
+            # candidates on customDocumentLocation only, so it never returned the
+            # chunk for an S3-backed document. retrieve is now the only read path.
             result_text += f"\nContent: {text}"
 
         content.append({"text": result_text})
@@ -684,7 +676,7 @@ def get_memory_formatter() -> MemoryFormatter:
 
 @tool
 def memory(
-    action: str,
+    action: Literal["store", "delete", "list", "retrieve"],
     content: Optional[str] = None,
     title: Optional[str] = None,
     document_id: Optional[str] = None,
@@ -696,18 +688,26 @@ def memory(
     region_name: str = None,
 ) -> Dict[str, Any]:
     """
-    Manage content in a Bedrock Knowledge Base (store, delete, list, get, or retrieve).
+    Manage content in a Bedrock Knowledge Base (store, delete, list, or retrieve).
 
     This tool provides a user-friendly interface for managing knowledge base content
     with built-in safety measures for mutative operations. For operations that modify
     data (store, delete), users will be shown a preview and asked for explicit confirmation
     before changes are made, unless the BYPASS_TOOL_CONSENT environment variable is set to "true".
 
+    action is typed as a Literal (not a plain str) so its JSON schema carries a real
+    "enum" constraint -- models pick from the four listed here, not free-text prose.
+    'get' was removed (not just deprecated) because it never worked correctly against
+    a MANAGED/non-custom-data-source knowledge base: document IDs always resolved to
+    "unknown", and even given an ID, get's underlying lookup filtered candidates on
+    customDocumentLocation only, so it never matched an S3-backed (or other
+    non-custom) document. Use 'retrieve' for all read access instead.
+
     Args:
-        action: The action to perform ('store', 'delete', 'list', 'get', or 'retrieve').
+        action: The action to perform ('store', 'delete', 'list', or 'retrieve').
         content: The text content to store in the knowledge base (required for 'store' action).
         title: Optional title for the content when storing. If not provided, a timestamp will be used.
-        document_id: The ID of the document to delete or get (required for 'delete' and 'get' actions).
+        document_id: The ID of the document to delete (required for 'delete' action).
         STRANDS_KNOWLEDGE_BASE_ID: Optional knowledge base ID. If not provided, will use the
             STRANDS_KNOWLEDGE_BASE_ID env variable. Note: Knowledge base ID must match pattern
             [0-9a-zA-Z]+ (alphanumeric characters only).
@@ -750,11 +750,11 @@ def memory(
         }
 
     # Validate action
-    if action not in ["store", "delete", "list", "get", "retrieve"]:
+    if action not in ["store", "delete", "list", "retrieve"]:
         return {
             "status": "error",
             "content": [
-                {"text": f"❌ Invalid action: {action}. Must be 'store', 'delete', 'list', 'get', or 'retrieve'"}
+                {"text": f"❌ Invalid action: {action}. Must be 'store', 'delete', 'list', or 'retrieve'"}
             ],
         }
 
@@ -907,185 +907,6 @@ def memory(
                     {"text": f"🗄️ Knowledge Base ID: {kb_id}"},
                 ],
             }
-
-        elif action == "get":
-            # Validate document_id
-            if not document_id:
-                return {"status": "error", "content": [{"text": "❌ Document ID cannot be empty for get operation"}]}
-
-            try:
-                # Get document
-                response = client.get_document(kb_id, data_source_id, document_id)
-
-                # Check if document exists
-                document_details = response.get("documentDetails", [])
-                if not document_details:
-                    return {"status": "error", "content": [{"text": f"❌ Document not found: {document_id}"}]}
-
-                # Get the first document detail
-                document_detail = document_details[0]
-                status = document_detail.get("status", "UNKNOWN")
-
-                # Check if document is indexed
-                if status != "INDEXED":
-                    # If document exists but isn't indexed yet, we can try a few retries
-                    # This helps when document was just created and is still being processed
-                    max_retries = 3
-                    retry_delay = 2  # seconds
-
-                    for _retry in range(max_retries):
-                        # Wait before retry
-                        time.sleep(retry_delay)
-
-                        # Check status again
-                        retry_response = client.get_document(kb_id, data_source_id, document_id)
-                        retry_details = retry_response.get("documentDetails", [])
-
-                        if retry_details and retry_details[0].get("status") == "INDEXED":
-                            # Document is now indexed, proceed with retrieval
-                            status = "INDEXED"
-                            break
-
-                    # If still not indexed after retries
-                    if status != "INDEXED":
-                        return {
-                            "status": "error",
-                            "content": [
-                                {"text": f"❌ Document is not indexed (status: {status}):"},
-                                {"text": f"🔑 Document ID: {document_id}"},
-                                {"text": f"🗄️ Knowledge Base ID: {kb_id}"},
-                            ],
-                        }
-
-                # Query for document content using retrieve
-                try:
-                    # First try using documentId prefix which is the most accurate way
-                    retrieval_result = client.retrieve(
-                        kb_id=kb_id,
-                        query=f"documentId:{document_id}",
-                        # Explicitly set max_results to ensure retrievalConfiguration is included
-                        max_results=max_results,
-                    )
-
-                    # Check if we got results
-                    retrieved_results = retrieval_result.get("retrievalResults", [])
-
-                    # If first query fails, try alternative queries
-                    if not retrieved_results:
-                        # Try with the raw ID
-                        alt_retrieval_result = client.retrieve(
-                            kb_id=kb_id,
-                            query=document_id,
-                            max_results=max_results,  # Use a higher value to increase chances
-                        )
-                        retrieved_results = alt_retrieval_result.get("retrievalResults", [])
-
-                        # Filter for exact document ID match
-                        if retrieved_results:
-                            matching_results = []
-                            for result in retrieved_results:
-                                result_doc_id = _extract_document_id(result)
-
-                                if result_doc_id == document_id:
-                                    matching_results.append(result)
-
-                            if matching_results:
-                                # Use the first match
-                                retrieved_results = [matching_results[0]]
-                            else:
-                                # No exact matches found
-                                retrieved_results = []
-
-                    if not retrieved_results:
-                        # If no results, the document might be indexed but the content isn't available yet
-                        # Try again with a direct retrieve using a more general query to improve chances of match
-                        try:
-                            # Try a more general retrieval approach
-                            alt_query = f"id:{document_id}"
-                            alt_retrieval_result = client.retrieve(
-                                kb_id=kb_id,
-                                query=alt_query,
-                                # Try a slightly higher max_results to increase chances of finding it
-                                max_results=max_results,
-                            )
-                            alt_results = alt_retrieval_result.get("retrievalResults", [])
-                            if alt_results:
-                                # We found some results with the alternative approach
-                                for alt_result in alt_results:
-                                    alt_doc_id = _extract_document_id(alt_result)
-
-                                    if alt_doc_id == document_id:
-                                        # Found the right document
-                                        result = alt_result
-                                        text = result.get("content", {}).get("text", "")
-                                        # Continue with processing this result
-                                        break
-                                else:
-                                    # Didn't find the document in the results
-                                    return {
-                                        "status": "error",
-                                        "content": [
-                                            {
-                                                "text": f"❌ Document found but content could not be retrieved: "
-                                                f"{document_id}"
-                                            }
-                                        ],
-                                    }
-                            else:
-                                return {
-                                    "status": "error",
-                                    "content": [
-                                        {"text": f"❌ Document found but content could not be retrieved: {document_id}"}
-                                    ],
-                                }
-                        except Exception:
-                            # If the alternate approach fails, return the original error
-                            return {
-                                "status": "error",
-                                "content": [
-                                    {"text": f"❌ Document found but content could not be retrieved: {document_id}"}
-                                ],
-                            }
-
-                    # Extract content
-                    result = retrieved_results[0]
-                    text = result.get("content", {}).get("text", "")
-
-                    try:
-                        # Try to parse as JSON if it looks like our format
-                        content_data = json.loads(text) if text.strip().startswith("{") else {"content": text}
-
-                        if "title" in content_data and "content" in content_data:
-                            return {
-                                "status": "success",
-                                "content": formatter.format_get_response(document_id, kb_id, content_data),
-                            }
-                        else:
-                            return {
-                                "status": "success",
-                                "content": [
-                                    {"text": "✅ Document retrieved successfully:"},
-                                    {"text": f"🔑 Document ID: {document_id}"},
-                                    {"text": f"🗄️ Knowledge Base ID: {kb_id}"},
-                                    {"text": f"\n📄 Content:\n\n{text}"},
-                                ],
-                            }
-                    except json.JSONDecodeError:
-                        # If not JSON, return raw content
-                        return {
-                            "status": "success",
-                            "content": [
-                                {"text": "✅ Document retrieved successfully:"},
-                                {"text": f"🔑 Document ID: {document_id}"},
-                                {"text": f"🗄️ Knowledge Base ID: {kb_id}"},
-                                {"text": f"\n📄 Content:\n\n{text}"},
-                            ],
-                        }
-                except Exception as e:
-                    return {"status": "error", "content": [{"text": f"❌ Error retrieving document content: {str(e)}"}]}
-
-            except Exception as e:
-                return {"status": "error", "content": [{"text": f"❌ Error retrieving document: {str(e)}"}]}
 
         elif action == "list":
             # Validate max_results

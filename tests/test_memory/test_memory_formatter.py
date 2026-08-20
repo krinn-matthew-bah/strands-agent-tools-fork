@@ -79,22 +79,6 @@ def test_format_list_response_with_pagination(formatter):
     assert "token123" in result[2]["text"]
 
 
-def test_format_get_response(formatter):
-    """Test formatting a get document response."""
-    document_id = "doc123"
-    kb_id = "kb456"
-    content_data = {"title": "Test Document", "content": "This is test content"}
-
-    result = formatter.format_get_response(document_id, kb_id, content_data)
-
-    assert len(result) == 5
-    assert "Document retrieved successfully" in result[0]["text"]
-    assert "Test Document" in result[1]["text"]
-    assert document_id in result[2]["text"]
-    assert kb_id in result[3]["text"]
-    assert "This is test content" in result[4]["text"]
-
-
 def test_format_store_response(formatter):
     """Test formatting a store document response."""
     doc_id = "doc123"
